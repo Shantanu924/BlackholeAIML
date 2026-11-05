@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from api.routes import router
 from config import settings
 from intelligence.evidence import init_db
+from polling import poll_once
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
@@ -42,7 +44,22 @@ async def lifespan(app: FastAPI):
     )
     init_db()
     logger.info("Advisory evidence DB initialised.")
+    stop = asyncio.Event()
+    async def poll_loop() -> None:
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(poll_once, settings.POLL_BATCH_SIZE)
+            except Exception:
+                logger.exception("Background source polling failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=settings.POLL_INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
+    task = asyncio.create_task(poll_loop())
     yield
+    stop.set()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
     logger.info("VAJRA Intelligence Layer shutting down.")
 
 
@@ -61,9 +78,13 @@ app = FastAPI(
 # CORS — allow dashboard and external clients
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[
+        origin.strip()
+        for origin in settings.CORS_ORIGINS.split(",")
+        if origin.strip()
+    ],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "Authorization"],
 )
 
 app.include_router(router)

@@ -61,7 +61,133 @@ def init_db() -> None:
             created_at      TEXT    NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS normalized_events (
+            event_id TEXT PRIMARY KEY, source TEXT NOT NULL, cursor TEXT,
+            idempotency_key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+            received_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS assessments (
+            event_id TEXT PRIMARY KEY, payload TEXT NOT NULL,
+            payload_hash TEXT NOT NULL, model_id TEXT NOT NULL, created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS source_cursors (
+            source TEXT PRIMARY KEY, cursor TEXT, status TEXT NOT NULL,
+            last_success TEXT, last_error TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS alerts (
+            alert_id TEXT PRIMARY KEY, event_id TEXT, severity TEXT NOT NULL,
+            alert_type TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL,
+            acknowledged INTEGER NOT NULL DEFAULT 0
+        )
+    """)
     conn.commit()
+
+
+def persist_event(event: IntelligenceEvent, source: str | None = None,
+                  cursor: str | None = None) -> bool:
+    """Persist a normalized event once; returns False for an idempotent duplicate."""
+    conn = _get_conn()
+    init_db()
+    payload = json.dumps(event.model_dump(mode="json"), sort_keys=True)
+    key = f"{source or event.source_system.value}:{event.event_id}"
+    with _DB_LOCK:
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO normalized_events
+               (event_id, source, cursor, idempotency_key, payload, received_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (event.event_id, source or event.source_system.value, cursor, key, payload,
+             datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+    return cur.rowcount == 1
+
+
+def get_normalized_event(event_id: str) -> IntelligenceEvent | None:
+    row = _get_conn().execute(
+        "SELECT payload FROM normalized_events WHERE event_id=?", (event_id,)
+    ).fetchone()
+    return IntelligenceEvent.model_validate(json.loads(row["payload"])) if row else None
+
+
+def save_assessment(assessment: object) -> str:
+    data = assessment.model_dump(mode="json")
+    payload = json.dumps(data, sort_keys=True)
+    # Trace/event identifiers are run metadata; exclude them from reproducibility.
+    fingerprint = {k: v for k, v in data.items() if k not in {"event_id", "trace_id"}}
+    digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
+    conn = _get_conn()
+    init_db()
+    conn.execute(
+        """INSERT OR REPLACE INTO assessments
+           (event_id,payload,payload_hash,model_id,created_at) VALUES (?,?,?,?,?)""",
+        (assessment.event_id, payload, digest, assessment.model_id,
+         datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+    return digest
+
+
+def get_assessment(event_id: str) -> tuple[dict, str, str] | None:
+    row = _get_conn().execute(
+        "SELECT payload,payload_hash,model_id FROM assessments WHERE event_id=?", (event_id,)
+    ).fetchone()
+    return (json.loads(row["payload"]), row["payload_hash"], row["model_id"]) if row else None
+
+
+def list_assessments(limit: int = 100) -> list[dict]:
+    rows = _get_conn().execute(
+        "SELECT payload,payload_hash,model_id,created_at FROM assessments "
+        "ORDER BY created_at DESC LIMIT ?", (max(1, min(limit, 1000)),)
+    ).fetchall()
+    return [{**json.loads(r["payload"]), "payload_hash": r["payload_hash"],
+             "model_id": r["model_id"], "created_at": r["created_at"]} for r in rows]
+
+
+def set_source_cursor(source: str, cursor: str | None, status: str,
+                      error: str | None = None) -> None:
+    conn = _get_conn()
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """INSERT INTO source_cursors(source,cursor,status,last_success,last_error,consecutive_failures)
+           VALUES(?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET
+           cursor=excluded.cursor,status=excluded.status,
+           last_success=CASE WHEN excluded.status='ok' THEN excluded.last_success ELSE source_cursors.last_success END,
+           last_error=excluded.last_error,
+           consecutive_failures=CASE WHEN excluded.status='ok' THEN 0 ELSE source_cursors.consecutive_failures+1 END""",
+        (source, cursor, status, now if status == "ok" else None, error, 0),
+    )
+    conn.commit()
+
+
+def get_source_cursors() -> list[dict]:
+    return [dict(r) for r in _get_conn().execute(
+        "SELECT * FROM source_cursors ORDER BY source"
+    ).fetchall()]
+
+
+def create_alert(event_id: str | None, severity: str, alert_type: str, message: str) -> dict:
+    alert = {"alert_id": str(uuid.uuid4()), "event_id": event_id, "severity": severity,
+             "alert_type": alert_type, "message": message,
+             "created_at": datetime.now(timezone.utc).isoformat(), "acknowledged": False}
+    _get_conn().execute(
+        "INSERT INTO alerts VALUES (?,?,?,?,?,?,?)",
+        (alert["alert_id"], event_id, severity, alert_type, message, alert["created_at"], 0),
+    )
+    _get_conn().commit()
+    return alert
+
+
+def list_alerts(limit: int = 100) -> list[dict]:
+    return [dict(r) for r in _get_conn().execute(
+        "SELECT * FROM alerts ORDER BY created_at DESC LIMIT ?", (max(1, min(limit, 1000)),)
+    ).fetchall()]
 
 
 def _compute_hash(

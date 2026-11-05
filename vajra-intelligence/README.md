@@ -34,6 +34,10 @@ uvicorn main:app --reload --port 8100
 docker compose up --build
 ```
 
+The backend is available on `http://localhost:8100`; the independent dashboard
+container is available on `http://localhost:4173/`. Docker mode does not start
+or rebuild protected VAJRA services.
+
 ## Run Tests
 
 ```bash
@@ -82,14 +86,10 @@ User/Data Event
 - **BLOCKER-001**: No public VAJRA API endpoints are accessible externally.
   Set `VAJRA_INTERNAL_URL` in `.env` to flip all adapters from SIMULATED → LIVE.
 
-## Phases
+## Delivery status
 
-| Phase | Status |
-|---|---|
-| Phase 0: Inspect | ✅ DONE |
-| Phase 1: Scaffold | ✅ DONE |
-| Phase 2: Adapters | ⏳ Next |
-| Phase 3: Pipeline | ⏳ Pending |
-| Phase 4: Tests | ⏳ Pending |
-| Phase 5: Dashboard | ⏳ Pending |
-| Phase 6: Handover | ⏳ Pending |
+The local intelligence pipeline, read-only adapters, evidence/replay APIs,
+dashboard, native runbook, Docker packaging, and handover documents are
+implemented. Live protected-service integrations remain `SIMULATED` until an
+approved endpoint is configured and verified. See
+`CAPABILITY_TRUTH_MATRIX.md` and `HANDOVER.md`.

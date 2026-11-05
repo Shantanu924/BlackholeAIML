@@ -97,9 +97,9 @@ func RunDiagnostics(bc *chain.Blockchain, nodeID string) SystemDiagnostics {
 		}
 
 		if bc.StakeLedger != nil {
-			for _, v := range bc.StakeLedger.Validators {
-				if v.Active {
-					totalStake += v.Stake
+			for _, stake := range bc.StakeLedger.GetAllStakes() {
+				if stake > 0 {
+					totalStake += stake
 				}
 			}
 		}
@@ -151,7 +151,11 @@ func RunDiagnostics(bc *chain.Blockchain, nodeID string) SystemDiagnostics {
 
 	activeValCount := 0
 	if bc != nil && bc.StakeLedger != nil {
-		activeValCount = len(bc.StakeLedger.Validators)
+		for _, stake := range bc.StakeLedger.GetAllStakes() {
+			if stake > 0 {
+				activeValCount++
+			}
+		}
 	}
 
 	summary := BlockchainSummary{

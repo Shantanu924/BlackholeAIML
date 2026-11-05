@@ -34,9 +34,14 @@ from api.schemas import (
 from config import RUNTIME_LOGS_DIR, settings
 from intelligence.assessment import assess
 from intelligence.decision import decide
-from intelligence.evidence import append, get_by_event_id, get_full_chain, init_db, verify_chain
+from intelligence.evidence import (
+    append, get_by_event_id, get_full_chain, init_db, verify_chain, persist_event,
+    save_assessment, get_assessment, get_normalized_event, list_alerts, create_alert,
+    get_source_cursors, list_assessments,
+)
 from intelligence.models import IntelligenceEvent, SourceSystem
 from intelligence.verification import verify_record
+from polling import poll_once
 
 router = APIRouter(prefix="/intelligence", tags=["Intelligence"])
 logger = logging.getLogger("vajra.intelligence.api")
@@ -80,8 +85,10 @@ def _run_pipeline(event: IntelligenceEvent) -> AssessResponse:
     """Execute the full intelligence pipeline for a given event."""
     logger.info("[Stage 1] Event ingested: event_id=%s user=%s", event.event_id, event.user_id)
 
+    persist_event(event)
     # Stage 2 — AI/ML Assessment
     assessment = assess(event)
+    save_assessment(assessment)
     logger.info(
         "[Stage 2] Assessment: risk=%s action=%s trace_id=%s",
         assessment.risk.value,
@@ -91,6 +98,9 @@ def _run_pipeline(event: IntelligenceEvent) -> AssessResponse:
 
     # Stage 3 — Decision Gate
     decision = decide(event, assessment)
+    if decision.outcome.value in {"DENY", "FLAG"}:
+        create_alert(event.event_id, "high" if decision.outcome.value == "DENY" else "medium",
+                     "decision", decision.reason)
     logger.info("[Stage 3] Decision: outcome=%s event_id=%s", decision.outcome.value, event.event_id)
 
     # Stage 4 — Advisory Evidence Recording
@@ -268,25 +278,38 @@ def replay_endpoint(req: ReplayRequest) -> ReplayResponse:
             detail=f"No advisory evidence record found for event_id={req.event_id!r}.",
         )
 
-    # Reconstruct the event from the stored evidence
-    replayed_event = IntelligenceEvent(
-        event_id=str(uuid.uuid4()),  # new ID for the replay record
-        user_id=original.user_id,
-        action=original.action,
-        resource=original.resource,
-        timestamp=original.timestamp,
-        authorized=(original.decision_outcome != "DENY"),
-        source_system=SourceSystem.SIMULATED,
-        metadata={"replay_of": req.event_id},
-    )
+    # Reconstruct the complete normalized event, not a lossy evidence projection.
+    stored_event = get_normalized_event(req.event_id)
+    stored_assessment = get_assessment(req.event_id)
+    if stored_event is None:
+        stored_event = IntelligenceEvent(
+            event_id=req.event_id, user_id=original.user_id, action=original.action,
+            resource=original.resource, timestamp=original.timestamp,
+            authorized=(original.decision_outcome != "DENY"),
+            source_system=SourceSystem.SIMULATED,
+        )
+    event_data = stored_event.model_dump(exclude={"event_id"})
+    event_data["metadata"] = {**stored_event.metadata, "replay_of": req.event_id}
+    replayed_event = IntelligenceEvent(**event_data, event_id=str(uuid.uuid4()))
 
     try:
         report = _run_pipeline(replayed_event)
+        comparison = {"comparable": False, "reason": "original assessment unavailable"}
+        if stored_assessment:
+            replay_hash = get_assessment(replayed_event.event_id)
+            comparison = {
+                "comparable": True,
+                "same_model": stored_assessment[2] == report.stage2_assessment["model_id"],
+                "original_hash": stored_assessment[1],
+                "replay_hash": replay_hash[1] if replay_hash else None,
+                "assessment_match": bool(replay_hash and stored_assessment[1] == replay_hash[1]),
+                "model_id": report.stage2_assessment["model_id"],
+            }
         return ReplayResponse(
             original_event_id=req.event_id,
             replayed=True,
             detail=f"Replay complete. New event_id={replayed_event.event_id}.",
-            new_report=report.model_dump(),
+            new_report={**report.model_dump(), "replay_comparison": comparison},
         )
     except Exception as exc:
         logger.exception("Replay error: %s", exc)
@@ -304,3 +327,34 @@ def events_endpoint(limit: int = 20) -> dict:
     Returns SIMULATED events until VAJRA_INTERNAL_URL is configured.
     """
     return vajra_events_adapter.call(limit=limit)
+
+
+@router.get("/assessments", summary="List normalized assessments")
+def assessments_endpoint(limit: int = 100) -> dict:
+    """Return persisted evidence projections suitable for audit consumers."""
+    return {"assessments": list_assessments(limit)}
+
+
+@router.get("/evidence", summary="List advisory evidence")
+def evidence_endpoint(limit: int = 100) -> dict:
+    return {"evidence": [r.model_dump() for r in get_full_chain()][-max(1, min(limit, 1000)):] }
+
+
+@router.get("/alerts", summary="List intelligence alerts")
+def alerts_endpoint(limit: int = 100) -> dict:
+    return {"alerts": list_alerts(limit)}
+
+
+@router.get("/observability", summary="Polling and source observability")
+def observability_endpoint() -> dict:
+    cursors = get_source_cursors()
+    return {
+        "service": settings.SERVICE_NAME, "version": settings.SERVICE_VERSION,
+        "sources": cursors, "adapter_count": len(ALL_ADAPTERS),
+        "advisory_only": True, "transaction_submission": False,
+    }
+
+
+@router.post("/poll", summary="Poll configured read-only sources")
+def poll_endpoint(limit: int = 100) -> dict:
+    return poll_once(max(1, min(limit, settings.POLL_BATCH_SIZE)))
