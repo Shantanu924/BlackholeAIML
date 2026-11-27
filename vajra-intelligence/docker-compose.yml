@@ -5,7 +5,8 @@ services:
     ports:
       - "8100:8100"
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - ./data:/app/data
       - ./test_results:/app/test_results

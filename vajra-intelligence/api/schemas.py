@@ -44,6 +44,8 @@ class AssessResponse(BaseModel):
     stage6_vajra_audit: dict[str, Any]
     stage7_result: dict[str, Any]
     pipeline_status: str
+    pipeline_status_detail: str
+    protected_workflow_complete: bool = False
 
 
 class VerifyResponse(BaseModel):
@@ -71,6 +73,7 @@ class AdapterHealthItem(BaseModel):
     status: str
     endpoint: str
     detail: str = ""
+    observed: bool = False
 
 
 class HealthResponse(BaseModel):

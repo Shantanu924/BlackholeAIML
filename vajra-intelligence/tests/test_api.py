@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from intelligence.models import VerificationResult
 
 
 class TestAssessEndpoint:
@@ -24,7 +25,9 @@ class TestAssessEndpoint:
         data = resp.json()
         assert "event_id" in data
         assert "trace_id" in data
-        assert data["pipeline_status"] == "COMPLETE"
+        assert data["pipeline_status"] == "ADVISORY_COMPLETE"
+        assert data["protected_workflow_complete"] is False
+        assert "not a protected workflow" in data["pipeline_status_detail"]
 
     def test_all_stages_present(self, client: TestClient, sample_event_payload: dict):
         resp = client.post("/intelligence/assess", json=sample_event_payload)
@@ -82,6 +85,51 @@ class TestAssessEndpoint:
         features = resp.json()["stage2_assessment"]["features"]
         assert features["bridge_activity"] is True
 
+    def test_audit_adapter_error_marks_pipeline_incomplete(self, client: TestClient, sample_event_payload: dict, monkeypatch):
+        monkeypatch.setattr(
+            "api.routes.vajra_audit_adapter.call",
+            lambda **kwargs: {"_status": "ERROR", "_error": "unreachable"},
+        )
+
+        response = client.post("/intelligence/assess", json=sample_event_payload)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["pipeline_status"] == "INCOMPLETE"
+        assert body["protected_workflow_complete"] is False
+        assert "audit integration failed" in body["pipeline_status_detail"]
+
+    def test_replay_log_write_failure_is_returned_as_error(self, client: TestClient, sample_event_payload: dict, monkeypatch):
+        def fail_write(payload):
+            raise OSError("replay storage unavailable")
+
+        monkeypatch.setattr("api.routes._write_replay_log", fail_write)
+
+        response = client.post("/intelligence/assess", json=sample_event_payload)
+
+        assert response.status_code == 500
+        assert "replay storage unavailable" in response.json()["detail"]
+
+    def test_failed_evidence_verification_marks_pipeline_incomplete(self, client: TestClient, sample_event_payload: dict, monkeypatch):
+        monkeypatch.setattr(
+            "api.routes.verify_record",
+            lambda event_id: VerificationResult(
+                event_id=event_id,
+                entry_found=True,
+                integrity_ok=False,
+                detail="hash mismatch",
+                verified_at="2026-11-27T00:00:00Z",
+            ),
+        )
+
+        response = client.post("/intelligence/assess", json=sample_event_payload)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["pipeline_status"] == "INCOMPLETE"
+        assert body["protected_workflow_complete"] is False
+        assert body["stage5_verification"]["integrity_ok"] is False
+
 
 class TestVerifyEndpoint:
     def test_verify_existing_event(self, client: TestClient, sample_event_payload: dict):
@@ -130,6 +178,16 @@ class TestHealthEndpoint:
         for adapter in resp.json()["adapters"]:
             assert adapter["status"] in {"LIVE", "SIMULATED", "ERROR", "BLOCKED"}
 
+    def test_health_distinguishes_unreachable_live_adapter(self, client: TestClient, monkeypatch):
+        monkeypatch.setattr("config.settings.VAJRA_INTERNAL_URL", "http://127.0.0.1:19999")
+
+        data = client.get("/intelligence/health").json()
+
+        assert data["status"] == "degraded"
+        health_adapter = next(item for item in data["adapters"] if item["name"] == "vajra-health")
+        assert health_adapter["observed"] is True
+        assert health_adapter["status"] == "ERROR"
+
 
 class TestAdaptersEndpoint:
     def test_adapters_200(self, client: TestClient):
@@ -168,3 +226,34 @@ class TestEventsEndpoint:
         data = resp.json()
         assert "events" in data
         assert len(data["events"]) <= 3
+
+
+class TestReadinessEndpoint:
+    def test_readiness_uses_required_status_categories(self, client: TestClient):
+        response = client.get("/intelligence/readiness")
+        assert response.status_code == 200
+        statuses = response.json()["statuses"]
+        allowed = {
+            "BUILT & VERIFIED",
+            "BUILT NOT VERIFIED",
+            "PARTIAL",
+            "SIMULATED",
+            "BLOCKED",
+            "NOT IN SCOPE",
+        }
+        assert statuses
+        assert all(item["status"] in allowed for item in statuses)
+        assert all(item["reason"] and item["evidence"] for item in statuses)
+
+    def test_configured_source_is_not_marked_verified(self, client: TestClient, monkeypatch):
+        monkeypatch.setattr("config.settings.BLOCKCHAIN_API_URL", "http://127.0.0.1:8080")
+
+        response = client.get("/intelligence/readiness")
+
+        assert response.status_code == 200
+        source_row = next(
+            item for item in response.json()["statuses"]
+            if item["requirement"] == "Protected VAJRA source observation"
+        )
+        assert source_row["status"] == "BUILT NOT VERIFIED"
+        assert "evidence is pending" in source_row["reason"]

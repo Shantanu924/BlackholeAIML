@@ -30,9 +30,17 @@ Run full 7-stage intelligence pipeline.
   "stage5_verification": {},
   "stage6_vajra_audit": {},
   "stage7_result": {},
-  "pipeline_status": "COMPLETE"
+  "pipeline_status": "ADVISORY_COMPLETE",
+  "pipeline_status_detail": "Local advisory stages completed; protected workflow completion is not asserted.",
+  "protected_workflow_complete": false
 }
 ```
+
+`pipeline_status` is `ADVISORY_COMPLETE` when local advisory processing succeeds,
+and `INCOMPLETE` when evidence verification or the VAJRA audit integration fails.
+Neither status represents transaction authorization or enforcement. The
+`protected_workflow_complete` field remains `false` because this service does not
+perform TANTRA-governed enforcement.
 
 ## 2. GET `/intelligence/verify/{id}`
 Verify evidence chain for an event.

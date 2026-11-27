@@ -159,7 +159,7 @@ class VerificationResult(BaseModel):
 
 class IntelligenceReport(BaseModel):
     """
-    Complete output of the VAJRA Intelligence 7-stage pipeline.
+    Advisory output of the VAJRA Intelligence 7-stage pipeline.
 
     stage1_event        → Normalised event
     stage2_assessment   → AI/ML risk assessment
@@ -179,7 +179,11 @@ class IntelligenceReport(BaseModel):
     stage5_verification: dict[str, Any]
     stage6_vajra_audit: dict[str, Any]
     stage7_result: dict[str, Any]
-    pipeline_status: str = "COMPLETE"
+    pipeline_status: str = "ADVISORY_COMPLETE"
+    pipeline_status_detail: str = (
+        "Local advisory stages completed; protected workflow completion is not asserted."
+    )
+    protected_workflow_complete: bool = False
 
 
 # ── Adapter Status ────────────────────────────────────────────────────────────

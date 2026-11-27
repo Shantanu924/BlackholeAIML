@@ -20,7 +20,13 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from adapters import ALL_ADAPTERS, vajra_audit_adapter, vajra_events_adapter
+from adapters import (
+    ALL_ADAPTERS,
+    SOURCE_ADAPTERS,
+    vajra_audit_adapter,
+    vajra_events_adapter,
+    vajra_health_adapter,
+)
 from api.schemas import (
     AdapterHealthItem,
     AssessRequest,
@@ -52,11 +58,8 @@ logger = logging.getLogger("vajra.intelligence.api")
 def _write_replay_log(payload: dict) -> str:
     """Append an ObservableResult to the JSONL replay log. Returns path."""
     log_path = RUNTIME_LOGS_DIR / "intelligence_replay.jsonl"
-    try:
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload) + "\n")
-    except Exception as exc:
-        logger.warning("Failed to write replay log: %s", exc)
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(payload) + "\n")
     return str(log_path)
 
 
@@ -142,6 +145,17 @@ def _run_pipeline(event: IntelligenceEvent) -> AssessResponse:
     result_payload["replay_log"] = replay_log
     logger.info("[Stage 7] Result written: %s", replay_log)
 
+    pipeline_complete = verification.integrity_ok and vajra_audit.get("_status") != "ERROR"
+    if not verification.integrity_ok:
+        status_detail = "Advisory evidence verification failed; protected workflow is incomplete."
+    elif vajra_audit.get("_status") == "ERROR":
+        status_detail = "VAJRA audit integration failed; only local advisory output is available."
+    else:
+        status_detail = (
+            "Local advisory stages completed. This is not a protected workflow: "
+            "TANTRA authorization, enforcement, and authoritative evidence were not verified."
+        )
+
     return AssessResponse(
         event_id=event.event_id,
         trace_id=assessment.trace_id,
@@ -152,7 +166,9 @@ def _run_pipeline(event: IntelligenceEvent) -> AssessResponse:
         stage5_verification=verification.model_dump(),
         stage6_vajra_audit=vajra_audit,
         stage7_result=result_payload,
-        pipeline_status="COMPLETE",
+        pipeline_status="ADVISORY_COMPLETE" if pipeline_complete else "INCOMPLETE",
+        pipeline_status_detail=status_detail,
+        protected_workflow_complete=False,
     )
 
 
@@ -220,16 +236,42 @@ def health_endpoint() -> HealthResponse:
     Returns intelligence service liveness + the integration health matrix
     showing LIVE / SIMULATED / ERROR status for each VAJRA adapter.
     """
-    adapter_items = [
-        AdapterHealthItem(
-            name=a.name,
-            status=a.status.value,
-            endpoint=a.endpoint,
+    probeable = {vajra_health_adapter.name, vajra_events_adapter.name}
+    probeable.update(adapter.name for adapter in SOURCE_ADAPTERS)
+    adapter_items = []
+    for adapter in ALL_ADAPTERS:
+        if adapter.name not in probeable:
+            adapter_items.append(
+                AdapterHealthItem(
+                    name=adapter.name,
+                    status=adapter.status.value,
+                    endpoint=adapter.endpoint,
+                    detail="Configured status only; governed request was not probed.",
+                    observed=False,
+                )
+            )
+            continue
+
+        try:
+            result = adapter.call(limit=1)
+            observed_status = str(result.get("_status", adapter.status.value))
+            detail = str(result.get("_error") or result.get("_note") or "")
+        except Exception as exc:
+            observed_status = "ERROR"
+            detail = str(exc)[:200]
+        adapter_items.append(
+            AdapterHealthItem(
+                name=adapter.name,
+                status=observed_status,
+                endpoint=adapter.endpoint,
+                detail=detail,
+                observed=True,
+            )
         )
-        for a in ALL_ADAPTERS
-    ]
+
+    overall_status = "degraded" if any(item.status == "ERROR" for item in adapter_items) else "ok"
     return HealthResponse(
-        status="ok",
+        status=overall_status,
         service=settings.SERVICE_NAME,
         version=settings.SERVICE_VERSION,
         timestamp=time.time(),
@@ -324,7 +366,7 @@ def replay_endpoint(req: ReplayRequest) -> ReplayResponse:
 def events_endpoint(limit: int = 20) -> dict:
     """
     Pull recent events from VAJRA's event stream.
-    Returns SIMULATED events until VAJRA_INTERNAL_URL is configured.
+    Returns LIVE, SIMULATED, or ERROR status from the event adapter.
     """
     return vajra_events_adapter.call(limit=limit)
 
@@ -352,6 +394,69 @@ def observability_endpoint() -> dict:
         "service": settings.SERVICE_NAME, "version": settings.SERVICE_VERSION,
         "sources": cursors, "adapter_count": len(ALL_ADAPTERS),
         "advisory_only": True, "transaction_submission": False,
+    }
+
+
+@router.get("/readiness", summary="BIQOS readiness truth board")
+def readiness_endpoint() -> dict:
+    """Return readiness claims with explicit evidence and integration boundaries."""
+    live_sources = bool(
+        settings.BLOCKCHAIN_API_URL
+        or settings.WALLET_API_URL
+        or settings.BRIDGE_API_URL
+        or settings.ADMIN_API_URL
+    )
+    return {
+        "statuses": [
+            {
+                "requirement": "Deterministic intelligence assessment",
+                "status": "BUILT & VERIFIED",
+                "reason": "Covered by the local intelligence test suite.",
+                "evidence": "vajra-intelligence/tests/",
+            },
+            {
+                "requirement": "Advisory evidence chain",
+                "status": "BUILT & VERIFIED",
+                "reason": "Local SQLite hash-chain persistence and verification are tested.",
+                "evidence": "vajra-intelligence/tests/test_evidence.py",
+            },
+            {
+                "requirement": "Protected VAJRA source observation",
+                "status": "BUILT NOT VERIFIED" if live_sources else "SIMULATED",
+                "reason": (
+                    "At least one source URL is configured but live integration evidence is pending."
+                    if live_sources
+                    else "No approved source URL is configured; adapters remain simulated."
+                ),
+                "evidence": "vajra-intelligence/config.py",
+            },
+            {
+                "requirement": "Identity and permission enforcement",
+                "status": "BLOCKED",
+                "reason": "No approved authoritative permission contract is exposed to this layer.",
+                "evidence": "BLOCKER-001",
+            },
+            {
+                "requirement": "TANTRA governed enforcement",
+                "status": "BLOCKED",
+                "reason": "No verified governed execution contract is available to the intelligence layer.",
+                "evidence": "BLOCKER-001",
+            },
+            {
+                "requirement": "Recovery and reinstatement",
+                "status": "BLOCKED",
+                "reason": "No approved recovery API or runtime proof is available.",
+                "evidence": "BLOCKER-001",
+            },
+            {
+                "requirement": "Live financial or asset settlement",
+                "status": "NOT IN SCOPE",
+                "reason": "This layer is advisory and read-only; it submits no transactions.",
+                "evidence": "vajra-intelligence/adapters/",
+            },
+        ],
+        "advisory_only": True,
+        "transaction_submission": False,
     }
 
 

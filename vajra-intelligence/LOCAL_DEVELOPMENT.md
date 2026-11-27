@@ -18,3 +18,6 @@ npm run dev
 ```
 
 The backend is `http://127.0.0.1:8100`; the Vite dashboard is normally `http://127.0.0.1:5173/dashboard/`. Native intelligence execution does not require Docker and never starts protected services.
+To check the new truth board use `Invoke-WebRequest http://127.0.0.1:8100/intelligence/readiness`.
+The assessment response distinguishes `ADVISORY_COMPLETE` from `INCOMPLETE` and always
+sets `protected_workflow_complete` to false.

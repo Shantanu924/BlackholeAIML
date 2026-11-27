@@ -26,7 +26,17 @@ uvicorn main:app --reload --port 8100
 # API docs:    http://localhost:8100/docs
 # Health:      http://localhost:8100/intelligence/health
 # Adapters:    http://localhost:8100/intelligence/adapters
+# Readiness:   http://localhost:8100/intelligence/readiness
 ```
+
+The local dashboard reads the readiness endpoint and displays the exact
+`BUILT & VERIFIED`, `BUILT NOT VERIFIED`, `PARTIAL`, `SIMULATED`, `BLOCKED`,
+and `NOT IN SCOPE` categories. It never treats configuration alone as proof
+of live integration.
+
+For local development, run the backend and dashboard independently. Docker
+configuration is provided for later use, but Docker execution is not required
+for the intelligence service or dashboard.
 
 ## Docker
 
@@ -66,12 +76,17 @@ User/Data Event
 
 | Component | Default Status | Flip to LIVE |
 |---|---|---|
-| VAJRA Health | SIMULATED | Set `VAJRA_INTERNAL_URL` |
-| VAJRA Audit Emit | SIMULATED | Set `VAJRA_INTERNAL_URL` |
-| VAJRA Replay Verify | SIMULATED | Set `VAJRA_INTERNAL_URL` |
-| VAJRA Event Stream | SIMULATED | Set `VAJRA_INTERNAL_URL` |
+| VAJRA Health | SIMULATED | Configure an approved `VAJRA_INTERNAL_URL`; a successful request is still required to report LIVE |
+| VAJRA Audit Emit | SIMULATED | Configure an approved `VAJRA_INTERNAL_URL`; each emit reports LIVE, SIMULATED, or ERROR |
+| VAJRA Replay Verify | SIMULATED | Configure an approved `VAJRA_INTERNAL_URL`; each request reports LIVE, SIMULATED, or ERROR |
+| VAJRA Event Stream | SIMULATED | Configure an approved `VAJRA_INTERNAL_URL`; a successful request is still required to report LIVE |
 | Risk Assessment Engine | VERIFIED (local) | — |
 | Advisory Evidence Store | VERIFIED (local) | — |
+
+`POST /intelligence/assess` reports `ADVISORY_COMPLETE` when local advisory
+processing succeeds and `INCOMPLETE` if evidence verification or VAJRA audit
+integration fails. It always reports `protected_workflow_complete: false`;
+this service does not perform TANTRA authorization or protected enforcement.
 
 ## Absolute Rules (enforced in code)
 
