@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from api.routes import router
 from config import settings
 from intelligence.evidence import init_db
+from intelligence.correlation import init_db as init_incident_db
 from polling import poll_once
 
 logging.basicConfig(
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
         "LIVE" if settings.vajra_live else "SIMULATED",
     )
     init_db()
+    init_incident_db()
     logger.info("Advisory evidence DB initialised.")
     stop = asyncio.Event()
     async def poll_loop() -> None:

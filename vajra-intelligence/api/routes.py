@@ -32,18 +32,36 @@ from api.schemas import (
     AssessRequest,
     AssessResponse,
     ChainResponse,
+    GovernanceAuthorizeRequest,
     HealthResponse,
     ReplayRequest,
     ReplayResponse,
+    SecurityEventRequest,
     VerifyResponse,
 )
 from config import RUNTIME_LOGS_DIR, settings
 from intelligence.assessment import assess
+from intelligence.correlation import (
+    SecurityEvent,
+    get_incident,
+    ingest as ingest_security_event,
+    list_incidents,
+    summary as incident_summary,
+)
 from intelligence.decision import decide
 from intelligence.evidence import (
     append, get_by_event_id, get_full_chain, init_db, verify_chain, persist_event,
     save_assessment, get_assessment, get_normalized_event, list_alerts, create_alert,
     get_source_cursors, list_assessments,
+)
+from intelligence.governed import (
+    authorize,
+    build_dependency_map,
+    permission_adapter,
+    permissions,
+    recovery_adapter,
+    recovery_status,
+    tantra_adapter,
 )
 from intelligence.models import IntelligenceEvent, SourceSystem
 from intelligence.verification import verify_record
@@ -421,6 +439,18 @@ def readiness_endpoint() -> dict:
                 "evidence": "vajra-intelligence/tests/test_evidence.py",
             },
             {
+                "requirement": "Security event correlation and incident records",
+                "status": "BUILT & VERIFIED",
+                "reason": "Deterministic deduplication and actor/resource/window correlation are tested.",
+                "evidence": "vajra-intelligence/intelligence/correlation.py",
+            },
+            {
+                "requirement": "Integration dependency map",
+                "status": "BUILT & VERIFIED",
+                "reason": "Dependency states are probed from configured endpoints and never assumed.",
+                "evidence": "vajra-intelligence/intelligence/governed.py",
+            },
+            {
                 "requirement": "Protected VAJRA source observation",
                 "status": "BUILT NOT VERIFIED" if live_sources else "SIMULATED",
                 "reason": (
@@ -432,21 +462,33 @@ def readiness_endpoint() -> dict:
             },
             {
                 "requirement": "Identity and permission enforcement",
-                "status": "BLOCKED",
-                "reason": "No approved authoritative permission contract is exposed to this layer.",
-                "evidence": "BLOCKER-001",
+                "status": "BUILT NOT VERIFIED" if settings.permissions_live else "BLOCKED",
+                "reason": (
+                    "A permission endpoint is configured; the authoritative response is not yet proven."
+                    if settings.permissions_live
+                    else "No approved authoritative permission contract is exposed to this layer."
+                ),
+                "evidence": "BLOCKER-001 / PERMISSION_API_URL",
             },
             {
                 "requirement": "TANTRA governed enforcement",
-                "status": "BLOCKED",
-                "reason": "No verified governed execution contract is available to the intelligence layer.",
-                "evidence": "BLOCKER-001",
+                "status": "BUILT NOT VERIFIED" if settings.tantra_live else "BLOCKED",
+                "reason": (
+                    "A TANTRA endpoint is configured; governed execution proof is pending."
+                    if settings.tantra_live
+                    else "No verified governed execution contract is available to the intelligence layer."
+                ),
+                "evidence": "BLOCKER-001 / TANTRA_API_URL",
             },
             {
                 "requirement": "Recovery and reinstatement",
-                "status": "BLOCKED",
-                "reason": "No approved recovery API or runtime proof is available.",
-                "evidence": "BLOCKER-001",
+                "status": "BUILT NOT VERIFIED" if settings.recovery_live else "BLOCKED",
+                "reason": (
+                    "A recovery endpoint is configured; restart and reinstatement proof is pending."
+                    if settings.recovery_live
+                    else "No approved recovery API or runtime proof is available."
+                ),
+                "evidence": "BLOCKER-001 / RECOVERY_API_URL",
             },
             {
                 "requirement": "Live financial or asset settlement",
@@ -463,3 +505,133 @@ def readiness_endpoint() -> dict:
 @router.post("/poll", summary="Poll configured read-only sources")
 def poll_endpoint(limit: int = 100) -> dict:
     return poll_once(max(1, min(limit, settings.POLL_BATCH_SIZE)))
+
+
+# ── Security correlation ─────────────────────────────────────────────────────
+
+@router.post("/correlate", summary="Correlate a security signal into an incident")
+def correlate_endpoint(req: SecurityEventRequest) -> dict:
+    """
+    Ingest one security signal. Duplicate event IDs are suppressed and the
+    signal is grouped into an explainable incident. No enforcement is performed.
+    """
+    event_kwargs: dict = {
+        "actor": req.actor,
+        "action": req.action,
+        "resource": req.resource,
+        "severity": req.severity,
+        "confidence": req.confidence,
+        "source_system": req.source_system,
+        "evidence_ref": req.evidence_ref,
+        "rationale": req.rationale,
+        "proposed_action": req.proposed_action,
+        "metadata": req.metadata,
+    }
+    if req.event_id:
+        event_kwargs["event_id"] = req.event_id
+    if req.timestamp:
+        event_kwargs["timestamp"] = req.timestamp
+    if req.trace_id:
+        event_kwargs["trace_id"] = req.trace_id
+    event = SecurityEvent(**event_kwargs)
+    incident = ingest_security_event(event)
+    return {
+        "incident": incident.model_dump(),
+        "advisory_only": True,
+        "enforcement_executed": False,
+    }
+
+
+@router.get("/incidents", summary="List correlated incidents")
+def incidents_endpoint(limit: int = 100) -> dict:
+    return {
+        "incidents": [i.model_dump() for i in list_incidents(limit)],
+        "summary": incident_summary(),
+        "advisory_only": True,
+    }
+
+
+@router.get("/incidents/{incident_id}", summary="Inspect one correlated incident")
+def incident_endpoint(incident_id: str) -> dict:
+    incident = get_incident(incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+    return {"incident": incident.model_dump(), "advisory_only": True}
+
+
+# ── Governed integration (TANTRA / permissions / recovery) ───────────────────
+
+@router.post("/governance/authorize", summary="Ask TANTRA for a bounded authorization decision")
+def governance_authorize_endpoint(req: GovernanceAuthorizeRequest) -> dict:
+    """
+    Forward a bounded request to the approved TANTRA endpoint.
+
+    This endpoint never executes the action. If TANTRA is unconfigured the
+    response is BLOCKED; if it is unreachable the response is FAIL_SAFE_DENY.
+    """
+    payload = {
+        "actor": req.actor,
+        "action": req.action,
+        "resource": req.resource,
+        "reason": req.reason,
+        "trace_id": req.trace_id,
+        "incident_id": req.incident_id,
+        "bounded": req.bounded,
+        "requested_by": "vajra-intelligence",
+        "metadata": req.metadata,
+    }
+    result = authorize(payload)
+    return {
+        "request": payload,
+        "tantra": result,
+        "network_action_executed": False,
+        "advisory_only": True,
+    }
+
+
+@router.get("/permissions", summary="Query the approved permission contract")
+def permissions_endpoint(actor: str) -> dict:
+    return {
+        "actor": actor,
+        "permissions": permissions(actor),
+        "configured": permission_adapter.configured,
+        "advisory_only": True,
+    }
+
+
+@router.get("/recovery", summary="Query the approved recovery/reinstatement status")
+def recovery_endpoint() -> dict:
+    return {
+        "recovery": recovery_status(),
+        "configured": recovery_adapter.configured,
+        "advisory_only": True,
+    }
+
+
+@router.get("/dependencies", summary="Integration dependency map with honest states")
+def dependencies_endpoint() -> dict:
+    return build_dependency_map()
+
+
+@router.get("/governance/status", summary="Governed integration configuration status")
+def governance_status_endpoint() -> dict:
+    return {
+        "tantra": {
+            "configured": tantra_adapter.configured,
+            "status": tantra_adapter.status,
+            "endpoint": tantra_adapter.base_url or "NOT CONFIGURED",
+        },
+        "permissions": {
+            "configured": permission_adapter.configured,
+            "status": permission_adapter.status,
+            "endpoint": permission_adapter.base_url or "NOT CONFIGURED",
+        },
+        "recovery": {
+            "configured": recovery_adapter.configured,
+            "status": recovery_adapter.status,
+            "endpoint": recovery_adapter.base_url or "NOT CONFIGURED",
+        },
+        "incidents": incident_summary(),
+        "advisory_only": True,
+        "enforcement_executed": False,
+    }

@@ -36,3 +36,7 @@
     margin-bottom: 0.6rem;
   }
 }
+
+.incident-summary { display: flex; flex-wrap: wrap; gap: 1.25rem; margin-bottom: 0.9rem; font-size: 0.85rem; color: var(--muted); }
+.incident-summary strong { color: var(--text); font-size: 1.1rem; margin-right: 0.25rem; }
+

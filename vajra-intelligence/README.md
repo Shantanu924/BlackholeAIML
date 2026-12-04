@@ -72,6 +72,31 @@ User/Data Event
     → IntelligenceReport (full 7-stage output)
 ```
 
+## Security correlation & governed integration (advisory)
+
+```text
+POST /intelligence/correlate        → group security signals into incidents
+GET  /intelligence/incidents        → correlated incidents + summary
+POST /intelligence/governance/authorize → ask TANTRA; never execute
+GET  /intelligence/permissions?actor=... → query approved contract
+GET  /intelligence/recovery         → query approved recovery status
+GET  /intelligence/dependencies     → honest LIVE/SIMULATED/BLOCKED map
+GET  /intelligence/governance/status → configuration truth board
+```
+
+Correlation is deterministic by actor + resource + time window, suppresses
+duplicate event IDs, records evidence gaps, and flags TANTRA requirements.
+Governed calls never execute the requested action. Unconfigured = `BLOCKED`;
+unreachable = `FAIL_SAFE_DENY`.
+
+## Delivery documentation
+
+The consolidated audit, architecture, API contracts, blockchain capability map,
+security/authorization model, AI/ML capabilities, dashboard guide, runbooks,
+cross-mode matrix, test report, recovery/rollback, BIQOS readiness, and final
+handover live under [`docs/`](./docs/). Start with
+[`docs/FINAL_HANDOVER.md`](./docs/FINAL_HANDOVER.md).
+
 ## LIVE vs SIMULATED
 
 | Component | Default Status | Flip to LIVE |

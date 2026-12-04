@@ -53,6 +53,19 @@ class Settings(BaseSettings):
     WALLET_EVENTS_PATH: str = "/api/wallets/transactions"
     BRIDGE_EVENTS_PATH: str = "/api/v2/events/stream"
     ADMIN_EVENTS_PATH: str = "/api/v1/audit/logs"
+
+    # ── Governed integration endpoints (approved contracts only) ───────────
+    # Empty values mean the capability is BLOCKED, never silently simulated.
+    TANTRA_API_URL: str = ""
+    TANTRA_AUTHORIZE_PATH: str = "/api/v1/governance/evaluate"
+    PERMISSION_API_URL: str = ""
+    PERMISSION_QUERY_PATH: str = "/api/v1/security/access"
+    RECOVERY_API_URL: str = ""
+    RECOVERY_STATUS_PATH: str = "/api/monitoring/unified"
+
+    # ── Incident correlation ────────────────────────────────────────────────
+    INCIDENT_DB_PATH: str = str(BASE_DIR / "data" / "incidents.db")
+    CORRELATION_WINDOW_SECONDS: int = Field(default=300, ge=1, le=86400)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:4173"
     POLL_INTERVAL_SECONDS: int = Field(default=30, ge=1, le=86400)
     POLL_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
@@ -66,7 +79,8 @@ class Settings(BaseSettings):
 
     @field_validator(
         "VAJRA_INTERNAL_URL", "BLOCKCHAIN_API_URL", "WALLET_API_URL",
-        "BRIDGE_API_URL", "ADMIN_API_URL", mode="before",
+        "BRIDGE_API_URL", "ADMIN_API_URL", "TANTRA_API_URL",
+        "PERMISSION_API_URL", "RECOVERY_API_URL", mode="before",
     )
     @classmethod
     def normalize_url(cls, value: str) -> str:
@@ -94,6 +108,18 @@ class Settings(BaseSettings):
     def vajra_live(self) -> bool:
         """True only if an internal VAJRA URL has been configured."""
         return bool(self.VAJRA_INTERNAL_URL.strip())
+
+    @property
+    def tantra_live(self) -> bool:
+        return bool(self.TANTRA_API_URL.strip())
+
+    @property
+    def permissions_live(self) -> bool:
+        return bool(self.PERMISSION_API_URL.strip())
+
+    @property
+    def recovery_live(self) -> bool:
+        return bool(self.RECOVERY_API_URL.strip())
 
 
 # Singleton — import from here everywhere

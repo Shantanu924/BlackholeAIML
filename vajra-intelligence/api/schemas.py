@@ -100,3 +100,36 @@ class ReplayResponse(BaseModel):
     replayed: bool
     detail: str
     new_report: Optional[dict[str, Any]] = None
+
+
+# ── Security correlation & governed integration ─────────────────────────────
+
+class SecurityEventRequest(BaseModel):
+    """POST /intelligence/correlate — one security signal to correlate."""
+
+    event_id: str = Field(default="", description="Optional client-supplied event ID.")
+    actor: str = Field(..., description="User, wallet, or service producing the signal.")
+    action: str = Field(..., description="Normalised action verb.")
+    resource: str = Field(..., description="Target resource or contract.")
+    severity: str = Field(default="MEDIUM", description="LOW | MEDIUM | HIGH | CRITICAL")
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    timestamp: str = Field(default="", description="ISO 8601 UTC event time.")
+    trace_id: str = Field(default="", description="Optional trace ID to preserve.")
+    source_system: str = Field(default="VAJRA")
+    evidence_ref: str = Field(default="", description="Authoritative evidence reference, if any.")
+    rationale: str = Field(default="")
+    proposed_action: str = Field(default="REVIEW")
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GovernanceAuthorizeRequest(BaseModel):
+    """POST /intelligence/governance/authorize — ask TANTRA, never execute."""
+
+    actor: str
+    action: str
+    resource: str
+    reason: str = ""
+    trace_id: str = ""
+    incident_id: str = ""
+    bounded: bool = Field(default=True, description="Request must be a bounded action.")
+    metadata: dict[str, Any] = Field(default_factory=dict)
